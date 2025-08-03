@@ -1,0 +1,92 @@
+from flask import Flask, request, render_template_string
+import subprocess, os, uuid, requests, signal
+
+app = Flask(__name__)
+MAX_BOTS = 30
+running_bots = {}
+
+# 홈 디렉토리 내 임시 저장 폴더
+TEMP_DIR = os.path.expanduser("~/.bot_tmp")
+os.makedirs(TEMP_DIR, exist_ok=True)
+
+HTML = """
+<!DOCTYPE html>
+<html lang="ko">
+<head><meta charset="UTF-8"><title>Discord Bot Manager</title></head>
+<body style="background:#1f1c2c;color:#eee;font-family:sans-serif;padding:20px;">
+<h1>Discord.py 봇 관리자</h1>
+<form method="post" action="/validate">
+  <label>토큰:<br><input type="text" name="token" style="width:300px;"></label><br><br>
+  <button type="submit">토큰 검증</button>
+</form>
+<hr>
+<form method="post" action="/launch">
+  <label>토큰:<br><input type="text" name="token" style="width:300px;"></label><br><br>
+  <label>클라이언트 ID:<br><input type="text" name="client_id" style="width:300px;"></label><br><br>
+  <label>코드:<br><textarea name="code" rows="12" cols="60">import discord
+from discord.ext import commands
+bot = commands.Bot(command_prefix="!")
+
+@bot.event
+async def on_ready():
+    print(f"Logged in as {bot.user} ({bot.user.id})")
+
+bot.run("YOUR_TOKEN")</textarea></label><br><br>
+  <button type="submit">봇 실행</button>
+</form>
+<hr>
+<form method="post" action="/stop">
+  <label>클라이언트 ID:<br><input type="text" name="client_id" style="width:300px;"></label><br><br>
+  <button type="submit">봇 중지</button>
+</form>
+</body>
+</html>
+"""
+
+@app.route("/")
+def index():
+    return render_template_string(HTML)
+
+@app.route("/validate", methods=["POST"])
+def validate_token():
+    token = request.form.get("token")
+    if not token:
+        return "토큰이 필요합니다.", 400
+    headers = {"Authorization": f"Bot {token}"}
+    r = requests.get("https://discord.com/api/v10/users/@me", headers=headers)
+    if r.status_code == 200:
+        info = r.json()
+        return f"유효한 토큰입니다. 사용자명: {info['username']}, ID: {info['id']}"
+    else:
+        return "잘못된 토큰입니다.", 401
+
+@app.route("/launch", methods=["POST"])
+def launch_bot():
+    token = request.form.get("token")
+    client_id = request.form.get("client_id")
+    code = request.form.get("code")
+    if not all([token, client_id, code]):
+        return "모든 항목을 입력해주세요.", 400
+    if len(running_bots) >= MAX_BOTS:
+        return "최대 봇 수 초과.", 403
+    bot_code = code.replace("YOUR_TOKEN", token)
+    fname = f"{TEMP_DIR}/bot_{uuid.uuid4().hex}.py"
+    with open(fname, "w", encoding="utf-8") as f:
+        f.write(bot_code)
+    proc = subprocess.Popen(["python3", fname])
+    running_bots[client_id] = {"pid": proc.pid, "file": fname}
+    return f"봇 실행됨 (PID: {proc.pid})"
+
+@app.route("/stop", methods=["POST"])
+def stop_bot():
+    cid = request.form.get("client_id")
+    bot = running_bots.get(cid)
+    if not bot:
+        return "해당 ID의 봇이 실행 중이지 않습니다.", 404
+    os.kill(bot["pid"], signal.SIGKILL)
+    os.remove(bot["file"])
+    del running_bots[cid]
+    return "봇 중지됨"
+
+if __name__ == "__main__":
+    app.run(debug=True)
